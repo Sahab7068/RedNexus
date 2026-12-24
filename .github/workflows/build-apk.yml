@@ -16,6 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The project is stored in the repo as a zip
+      - name: Unzip project
+        run: |
+          if [ -f RED-NEXUS.zip ]; then unzip -o RED-NEXUS.zip -x '.github/*'; fi
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -24,24 +29,17 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           # Never request the removed 'tools' package.
-          # AGP downloads the platform and Build Tools your Gradle files require.
+          # AGP downloads platform 36 and its default Build Tools itself.
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
 
+      # AGP 8.10.1 needs Gradle 8.11.1 (the project has no wrapper)
       - uses: gradle/actions/setup-gradle@v6
-
-      - name: Select Gradle command
-        run: |
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            echo "GRADLE=./gradlew" >> "$GITHUB_ENV"
-          else
-            echo "::warning::No Gradle wrapper found, using the runner's Gradle"
-            echo "GRADLE=gradle" >> "$GITHUB_ENV"
-          fi
+        with:
+          gradle-version: '8.11.1'
 
       - name: Lint and debug APK
-        run: $GRADLE lintDebug assembleDebug --stacktrace
+        run: gradle lintDebug assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v7
         with:
@@ -75,11 +73,8 @@ jobs:
           trap 'rm -f "$KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE"
 
-          $GRADLE assembleRelease bundleRelease --stacktrace \
-            "-Pandroid.injected.signing.store.file=$KEYSTORE" \
-            "-Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD" \
-            "-Pandroid.injected.signing.key.alias=$KEY_ALIAS" \
-            "-Pandroid.injected.signing.key.password=$KEY_PASSWORD"
+          # app/build.gradle.kts reads KEYSTORE_PATH for release signing
+          KEYSTORE_PATH="$KEYSTORE" gradle assembleRelease bundleRelease --stacktrace
 
           echo "built=true" >> "$GITHUB_OUTPUT"
 
