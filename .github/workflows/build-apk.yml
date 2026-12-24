@@ -1,41 +1,93 @@
-name: Android Build
+name: Build Android
+
 on:
-  push: { branches: [main] }
+  push:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
+    timeout-minutes: 30
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Unzip project if uploaded as zip
-        run: if [ -f RED-NEXUS.zip ]; then unzip -o RED-NEXUS.zip -x '.github/*'; fi
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.11.1' }
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          # Never request the removed 'tools' package.
+          # AGP downloads the platform and Build Tools your Gradle files require.
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Select Gradle command
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            echo "GRADLE=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No Gradle wrapper found, using the runner's Gradle"
+            echo "GRADLE=gradle" >> "$GITHUB_ENV"
+          fi
+
       - name: Lint and debug APK
-        run: gradle lintDebug assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
-        with: { name: debug-apk, path: app/build/outputs/apk/debug/*.apk }
+        run: $GRADLE lintDebug assembleDebug --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
       - name: Signed release APK and AAB
-        if: env.HAS_KEY == 'true'
+        id: release
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          KEYSTORE_PATH="$RUNNER_TEMP/release.jks" gradle assembleRelease bundleRelease
-      - uses: actions/upload-artifact@v4
-        if: env.HAS_KEY == 'true'
+          count=0
+          for v in "$KEYSTORE_BASE64" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
+            if [ -n "$v" ]; then count=$((count + 1)); fi
+          done
+
+          if [ "$count" -eq 0 ]; then
+            echo "::notice::Signing secrets not set, skipping release build"
+            exit 0
+          fi
+          if [ "$count" -ne 4 ]; then
+            echo "::error::Set all 4 signing secrets, or none of them"
+            exit 1
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE"
+
+          $GRADLE assembleRelease bundleRelease --stacktrace \
+            "-Pandroid.injected.signing.store.file=$KEYSTORE" \
+            "-Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD" \
+            "-Pandroid.injected.signing.key.alias=$KEY_ALIAS" \
+            "-Pandroid.injected.signing.key.password=$KEY_PASSWORD"
+
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.built == 'true'
         with:
-          name: release
+          name: release-apk-aab
           path: |
             app/build/outputs/apk/release/*.apk
             app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
